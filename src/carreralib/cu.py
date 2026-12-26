@@ -5,6 +5,15 @@ from . import connection, protocol
 
 logger = logging.getLogger(__name__)
 
+# Messages are built and parsed by hand here, without protocol.pack() and
+# protocol.unpack(): values are sent as nibbles, i.e. as the characters
+# "0" to "?", low nibble first, followed by a checksum nibble calculated
+# from all bytes but the command letter.  As "0" is 0x30, the checksum of
+# the encoded bytes equals that of the plain values.
+
+# pit lane flags for all values of the 8-bit pit mask
+_PIT = tuple(tuple(mask & (1 << n) != 0 for n in range(8)) for mask in range(256))
+
 
 class ControlUnit:
     """Interface to a Carrera Digital 124/132 Control Unit."""
@@ -103,7 +112,10 @@ class ControlUnit:
 
     def ignore(self, mask):
         """Ignore the controllers represented by bitmask `mask`."""
-        self.request(protocol.pack("cBC", b":", mask))
+        if mask < 0 or mask > 0xFF:
+            raise ValueError("Mask out of range")
+        lo, hi = mask & 0xF, mask >> 4
+        self.request(bytes((0x3A, 0x30 + lo, 0x30 + hi, 0x30 + ((lo + hi) & 0xF))))
 
     def poll(self):
         """Poll the CU for pending messages.
@@ -113,25 +125,56 @@ class ControlUnit:
         depending on whether any timer events are pending.
 
         """
-        res = self.request(b"?")
-        if res.startswith(b"?:"):
-            # recent CU versions report two extra unknown bytes with '?:'
-            try:
-                parts = protocol.unpack("2x8YYYBYC", res)
-            except protocol.ChecksumError:
-                parts = protocol.unpack("2x8YYYBYxxC", res)
-            fuel, (start, mode, pitmask, display) = parts[:8], parts[8:]
-            pit = tuple(pitmask & (1 << n) != 0 for n in range(8))
-            return ControlUnit.Status(fuel, start, mode, pit, display)
-        elif res.startswith(b"?"):
-            address, timestamp, sector = protocol.unpack("xYIYC", res)
-            return ControlUnit.Timer(address - 1, timestamp, sector)
+        v = self.request(b"?")
+        if v.startswith(b"?:"):
+            # "?:", eight fuel levels, start, mode, pit mask (two nibbles),
+            # display and checksum; recent CU versions report two extra
+            # unknown bytes before the checksum
+            if v[15] & 0xF != sum(v[1:15]) & 0xF and (
+                len(v) < 18 or v[17] & 0xF != sum(v[1:17]) & 0xF
+            ):
+                raise protocol.ChecksumError()
+            return ControlUnit.Status(
+                (
+                    v[2] & 0xF,
+                    v[3] & 0xF,
+                    v[4] & 0xF,
+                    v[5] & 0xF,
+                    v[6] & 0xF,
+                    v[7] & 0xF,
+                    v[8] & 0xF,
+                    v[9] & 0xF,
+                ),
+                v[10] & 0xF,
+                v[11] & 0xF,
+                _PIT[(v[12] & 0xF) | (v[13] & 0xF) << 4],
+                v[14] & 0xF,
+            )
+        elif v.startswith(b"?"):
+            # "?", address, timestamp (eight nibbles), sector and checksum
+            if v[11] & 0xF != sum(v[1:11]) & 0xF:
+                raise protocol.ChecksumError()
+            return ControlUnit.Timer(
+                (v[1] & 0xF) - 1,
+                (v[2] & 0xF) << 24
+                | (v[3] & 0xF) << 28
+                | (v[4] & 0xF) << 16
+                | (v[5] & 0xF) << 20
+                | (v[6] & 0xF) << 8
+                | (v[7] & 0xF) << 12
+                | (v[8] & 0xF)
+                | (v[9] & 0xF) << 4,
+                v[10] & 0xF,
+            )
         else:
             return None  # TODO: raise?
 
     def press(self, button_id):
         """Simulate pressing the CU button with the given ID."""
-        return self.request(protocol.pack("cYC", b"T", button_id))
+        if button_id < 0 or button_id > 15:
+            raise ValueError("Button ID out of range")
+        # the checksum of a single nibble is the nibble itself
+        return self.request(bytes((0x54, 0x30 + button_id, 0x30 + button_id)))
 
     def request(self, buf, maxlength=None):
         """Send a message to the CU and wait for a response."""
@@ -151,7 +194,7 @@ class ControlUnit:
 
     def reset(self):
         """Reset the CU timer."""
-        self.request(protocol.pack("cYYC", b"=", 1, 0))
+        self.request(b"=101")
 
     def setbrake(self, address, value):
         """Set the brake value for controller `address`."""
@@ -195,8 +238,19 @@ class ControlUnit:
             raise ValueError("Value out of range")
         if repeat < 1 or repeat > 15:
             raise ValueError("Repeat count out of range")
-        buf = protocol.pack("cBYYC", b"J", word | address << 5, value, repeat)
-        return self.request(buf)
+        lo, hi = word & 0xF, word >> 4 | address << 1
+        return self.request(
+            bytes(
+                (
+                    0x4A,
+                    0x30 + lo,
+                    0x30 + hi,
+                    0x30 + value,
+                    0x30 + repeat,
+                    0x30 + ((lo + hi + value + repeat) & 0xF),
+                )
+            )
+        )
 
     def start(self):
         """Initiate the CU start sequence."""
@@ -206,21 +260,24 @@ class ControlUnit:
         """Retrieve the CU version as a string."""
         res = self.request(b"0")
         if res:
-            return protocol.unpack("x4sC", res)[0].decode()
+            # "0", four version characters and checksum
+            if res[5] & 0xF != sum(res[1:5]) & 0xF:
+                raise protocol.ChecksumError()
+            return bytes(res[1:5]).decode()
         else:
             return None  # TODO: raise here?
 
     def fwu_start(self):
         """Initiate a CU firmware update."""
         # G: start update, B: control unit
-        self.request(protocol.pack("ccC", b"G", b"B"))
+        self.request(b"GB2")
 
     def fwu_write(self, data):
         """Write CU firmware update data."""
         if self.__connection.max_fwu_block_size is None:
-            self.request(protocol.pack(f"c{len(data)}sC", b"E", data))
+            self.request(b"E" + data + bytes((0x30 + (sum(data) & 0xF),)))
         else:
             n = self.__connection.max_fwu_block_size
             for block in (data[i : i + n] for i in range(0, len(data), n)):
-                self.request(protocol.pack(f"cr{len(block)}s", b"F", len(block), block))
-            self.request(protocol.pack("cC", b"E"))
+                self.request(b"F" + bytes((len(block),)) + block)
+            self.request(b"E0")

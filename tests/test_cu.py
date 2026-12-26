@@ -68,6 +68,7 @@ class ControlUnitTest(unittest.TestCase):
 
     def test_poll_checksum_error(self):
         for res in (
+            b"?:>>>>>>0006008=",
             b"?:>>>>>>000600800=",
             b"?2003037?>1>",
         ):
@@ -180,6 +181,14 @@ class ControlUnitCommandTest(unittest.TestCase):
             with self.subTest(button_id=button_id):
                 self.assertEqual(self.sent("press", button_id), [buf])
 
+    def test_press_range(self):
+        for button_id in (-1, 16):
+            with self.subTest(button_id=button_id):
+                connection = FakeConnection()
+                with self.assertRaises(ValueError):
+                    ControlUnit(connection).press(button_id)
+                self.assertEqual(connection.sent, [])
+
     def test_start(self):
         self.assertEqual(self.sent("start"), [b"T22"])
 
@@ -188,6 +197,14 @@ class ControlUnitCommandTest(unittest.TestCase):
 
     def test_ignore(self):
         self.assertEqual(self.sent("ignore", 0xC0), [b":0<<"])
+
+    def test_ignore_range(self):
+        for mask in (-1, 256):
+            with self.subTest(mask=mask):
+                connection = FakeConnection()
+                with self.assertRaises(ValueError):
+                    ControlUnit(connection).ignore(mask)
+                self.assertEqual(connection.sent, [])
 
     def test_fwu_start(self):
         self.assertEqual(self.sent("fwu_start"), [b"GB2"])
