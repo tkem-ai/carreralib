@@ -3,7 +3,7 @@ import logging
 import queue
 import threading
 
-from .connection import BufferTooShort, Connection, TimeoutError
+from .connection import BufferTooShort, Connection, ConnectionError, TimeoutError
 
 SERVICE_UUID = "39df7777-b1b4-b90b-57f1-7144ae4e4a6a"
 OUTPUT_UUID = "39df8888-b1b4-b90b-57f1-7144ae4e4a6a"
@@ -19,16 +19,28 @@ class BleakThread(threading.Thread):
         super().__init__()
         self.__address = address
         self.__connected = threading.Event()
+        self.__error = None
+        self.__loop = None
         self.__input = queue.Queue()
         self.__output = asyncio.Queue()
 
     def run(self):
-        asyncio.run(self.main())
+        try:
+            asyncio.run(self.main())
+        except Exception as e:
+            if self.__connected.is_set():
+                raise
+            # report connection errors to the thread waiting in start()
+            self.__error = e
+        finally:
+            self.__connected.set()
 
     def start(self, timeout=None):
         super().start()
         if not self.__connected.wait(timeout):
             raise TimeoutError("Timeout waiting for BLE connection")
+        if self.__error is not None:
+            raise ConnectionError("BLE connection failed") from self.__error
 
     def recv(self, timeout):
         try:
@@ -38,7 +50,7 @@ class BleakThread(threading.Thread):
 
     def send(self, data, timeout):
         # avoid RuntimeWarning if loop is already closed
-        if self.__loop.is_running():
+        if self.__loop is not None and self.__loop.is_running():
 
             async def coro():
                 await self.__output.put(data)
