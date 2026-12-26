@@ -46,3 +46,18 @@ class ConnectionTest(unittest.TestCase):
         ):
             with self.subTest(device=device):
                 self.assertEqual(self.open(device, timeout=1.0), "serial")
+
+    def test_base_class(self):
+        conn = connection.Connection("device", timeout=1.0)
+        self.assertIsNone(conn.max_fwu_block_size)
+        with self.assertRaises(NotImplementedError):
+            conn.recv()
+        with self.assertRaises(NotImplementedError):
+            conn.send(b"?")
+        conn.close()
+
+    def test_exceptions(self):
+        self.assertTrue(
+            issubclass(connection.BufferTooShort, connection.ConnectionError)
+        )
+        self.assertTrue(issubclass(connection.TimeoutError, connection.ConnectionError))

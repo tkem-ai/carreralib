@@ -86,11 +86,21 @@ class BLEConnectionTest(unittest.TestCase):
             ):
                 client.callback(None, bytearray(data))
                 self.assertEqual(conn.recv(), res)
+            # other notifications are passed on as they are
+            client.callback(None, bytearray(b"J60910"))
+            self.assertEqual(conn.recv(), b"J60910")
+            client.callback(None, bytearray(b"2003037?>1=$"))
+            with self.assertRaises(connection.BufferTooShort):
+                conn.recv(11)
             with self.assertRaises(connection.TimeoutError):
                 conn.recv()
+            conn.send(b"J60910", 1, 2)
+            with self.assertRaises(ValueError):
+                conn.send(b"J60910", 7)
+            self.assertEqual(conn.max_fwu_block_size, 18)
         finally:
             conn.close()
-        self.assertEqual(client.written, [b"?"])
+        self.assertEqual(client.written, [b"?", b"60"])
         self.assertTrue(client.disconnected.is_set())
         conn.close()
 

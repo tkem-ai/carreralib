@@ -7,6 +7,15 @@ from . import FakeConnection
 
 NO_PIT = (False,) * 8
 
+REPLIES = {
+    "press": b"T",
+    "start": b"T",
+    "reset": b"=",
+    "ignore": b":",
+    "fwu_start": b"G",
+    "fwu_write": b"E",
+}
+
 
 class ControlUnitTest(unittest.TestCase):
     def test_close(self):
@@ -84,3 +93,123 @@ class ControlUnitTest(unittest.TestCase):
     def test_version_checksum_error(self):
         with self.assertRaises(ChecksumError):
             ControlUnit(FakeConnection(b"053373")).version()
+
+
+class ControlUnitCommandTest(unittest.TestCase):
+    def sent(self, method, *args, responses=1):
+        # each message sent is answered with its command letter
+        connection = FakeConnection()
+        cu = ControlUnit(connection)
+        connection.responses = [REPLIES.get(method, b"J")] * responses
+        getattr(cu, method)(*args)
+        self.assertEqual(connection.responses, [])
+        return connection.sent
+
+    def test_setword(self):
+        for args, buf in (
+            ((0, 0, 0), b"J00011"),
+            ((6, 0, 9), b"J60910"),
+            ((31, 7, 15, 15), b"J????<"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.sent("setword", *args), [buf])
+
+    def test_setword_range(self):
+        for args in (
+            (-1, 0, 0),
+            (32, 0, 0),
+            (0, -1, 0),
+            (0, 8, 0),
+            (0, 0, -1),
+            (0, 0, 16),
+            (0, 0, 0, 0),
+            (0, 0, 0, 16),
+        ):
+            with self.subTest(args=args):
+                connection = FakeConnection()
+                with self.assertRaises(ValueError):
+                    ControlUnit(connection).setword(*args)
+                self.assertEqual(connection.sent, [])
+
+    def test_setspeed(self):
+        self.assertEqual(self.sent("setspeed", 0, 10), [b"J00:2<"])
+
+    def test_setbrake(self):
+        self.assertEqual(self.sent("setbrake", 1, 5), [b"J1252:"])
+
+    def test_setfuel(self):
+        self.assertEqual(self.sent("setfuel", 2, 15), [b"J24?27"])
+
+    def test_setlap(self):
+        self.assertEqual(
+            self.sent("setlap", 171, responses=2),
+            [b"J1?:1;", b"J2?;1="],
+        )
+
+    def test_setlap_range(self):
+        for value in (-1, 256):
+            with self.subTest(value=value):
+                connection = FakeConnection()
+                with self.assertRaises(ValueError):
+                    ControlUnit(connection).setlap(value)
+                self.assertEqual(connection.sent, [])
+
+    def test_setpos(self):
+        self.assertEqual(self.sent("setpos", 3, 8), [b"J66815"])
+
+    def test_setpos_range(self):
+        for position in (0, 9):
+            with self.subTest(position=position):
+                connection = FakeConnection()
+                with self.assertRaises(ValueError):
+                    ControlUnit(connection).setpos(0, position)
+                self.assertEqual(connection.sent, [])
+
+    def test_clrpos(self):
+        self.assertEqual(self.sent("clrpos"), [b"J60910"])
+
+    def test_press(self):
+        for button_id, buf in (
+            (ControlUnit.PACE_CAR_ESC_BUTTON_ID, b"T11"),
+            (ControlUnit.START_ENTER_BUTTON_ID, b"T22"),
+            (ControlUnit.SPEED_BUTTON_ID, b"T55"),
+            (ControlUnit.BRAKE_BUTTON_ID, b"T66"),
+            (ControlUnit.FUEL_BUTTON_ID, b"T77"),
+            (ControlUnit.CODE_BUTTON_ID, b"T88"),
+        ):
+            with self.subTest(button_id=button_id):
+                self.assertEqual(self.sent("press", button_id), [buf])
+
+    def test_start(self):
+        self.assertEqual(self.sent("start"), [b"T22"])
+
+    def test_reset(self):
+        self.assertEqual(self.sent("reset"), [b"=101"])
+
+    def test_ignore(self):
+        self.assertEqual(self.sent("ignore", 0xC0), [b":0<<"])
+
+    def test_fwu_start(self):
+        self.assertEqual(self.sent("fwu_start"), [b"GB2"])
+
+    def test_fwu_write(self):
+        self.assertEqual(
+            self.sent("fwu_write", b":10000000ABCD"),
+            [b"E:10000000ABCD5"],
+        )
+
+    def test_fwu_write_blocks(self):
+        # with a maximum block size, as for BLE, data is sent in blocks
+        connection = FakeConnection(b"F", b"F", b"F", b"E")
+        connection.max_fwu_block_size = 18
+        ControlUnit(connection).fwu_write(b":" + b"A" * 40)
+        self.assertEqual(
+            connection.sent,
+            [
+                b"F\x12:" + b"A" * 17,
+                b"F\x12" + b"A" * 18,
+                b"F\x05" + b"A" * 5,
+                b"E0",
+            ],
+        )
+        self.assertEqual(connection.responses, [])
