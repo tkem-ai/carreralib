@@ -1,3 +1,11 @@
+import re
+
+_BLE_ADDRESS_RE = re.compile(
+    r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}|[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}",
+    re.IGNORECASE,
+)
+
+
 class ConnectionError(Exception):
     """The base class of all connection exceptions."""
 
@@ -41,7 +49,8 @@ class Connection:
 
 def open(device, **kwargs):
     """Open a connection to the given device."""
-    if len(device.split(":")) == 6 or len(device.split("-")) == 5:
+    # Bluetooth MAC address or UUID (macOS); anything else is a serial port or URL
+    if _BLE_ADDRESS_RE.fullmatch(device):
         from .ble import BLEConnection
 
         return BLEConnection(device, **kwargs)
