@@ -65,6 +65,160 @@ def unpack(fmt, buf):
     return tuple(result)
 
 
+# The encode and decode functions below build and parse the messages of
+# the Control Unit by hand, which is several times faster than pack() and
+# unpack().  Values are sent as nibbles, i.e. as the characters "0" to "?",
+# low nibble first, followed by a checksum nibble calculated from all
+# bytes but the command letter.  As "0" is 0x30, the checksum of the
+# encoded bytes equals that of the plain values.
+
+
+def encode_poll():
+    """Return the message to poll for pending messages."""
+    return b"?"
+
+
+def encode_version():
+    """Return the message to request the version."""
+    return b"0"
+
+
+def encode_reset():
+    """Return the message to reset the timer."""
+    return b"=101"
+
+
+def encode_ignore(mask):
+    """Return the message to ignore the controllers in bitmask `mask`."""
+    if mask < 0 or mask > 0xFF:
+        raise ValueError("Mask out of range")
+    lo, hi = mask & 0xF, mask >> 4
+    return bytes((0x3A, 0x30 + lo, 0x30 + hi, 0x30 + ((lo + hi) & 0xF)))
+
+
+def encode_press(button_id):
+    """Return the message to press the button with the given ID."""
+    if button_id < 0 or button_id > 15:
+        raise ValueError("Button ID out of range")
+    # the checksum of a single nibble is the nibble itself
+    return bytes((0x54, 0x30 + button_id, 0x30 + button_id))
+
+
+def encode_setword(word, address, value, repeat=1):
+    """Return the message to set command word `word` of controller
+    `address` to `value`.
+
+    """
+    if word < 0 or word > 31:
+        raise ValueError("Command word out of range")
+    if address < 0 or address > 7:
+        raise ValueError("Address out of range")
+    if value < 0 or value > 15:
+        raise ValueError("Value out of range")
+    if repeat < 1 or repeat > 15:
+        raise ValueError("Repeat count out of range")
+    lo, hi = word & 0xF, word >> 4 | address << 1
+    return bytes(
+        (
+            0x4A,
+            0x30 + lo,
+            0x30 + hi,
+            0x30 + value,
+            0x30 + repeat,
+            0x30 + ((lo + hi + value + repeat) & 0xF),
+        )
+    )
+
+
+def encode_fwu_start():
+    """Return the message to start a firmware update."""
+    # G: start update, B: control unit
+    return b"GB2"
+
+
+def encode_fwu_data(data):
+    """Return the message to write a line of firmware update data."""
+    return b"E" + data + bytes((0x30 + (sum(data) & 0xF),))
+
+
+def encode_fwu_block(block):
+    """Return the message to write a block of a line of firmware update
+    data (BLE only).
+
+    """
+    return b"F" + bytes((len(block),)) + block
+
+
+def encode_fwu_end():
+    """Return the message to end a line of firmware update data sent in
+    blocks (BLE only).
+
+    """
+    return b"E0"
+
+
+def decode_status(buf):
+    """Return a tuple `(fuel, start, mode, pitmask, display)` from the
+    status message `buf`, where `fuel` is a tuple of eight fuel levels.
+
+    """
+    # "?:", eight fuel levels, start, mode, pit mask (two nibbles), display
+    # and checksum; recent CU versions report two extra unknown bytes
+    # before the checksum
+    v = buf
+    if v[15] & 0xF != sum(v[1:15]) & 0xF and (
+        len(v) < 18 or v[17] & 0xF != sum(v[1:17]) & 0xF
+    ):
+        raise ChecksumError()
+    return (
+        (
+            v[2] & 0xF,
+            v[3] & 0xF,
+            v[4] & 0xF,
+            v[5] & 0xF,
+            v[6] & 0xF,
+            v[7] & 0xF,
+            v[8] & 0xF,
+            v[9] & 0xF,
+        ),
+        v[10] & 0xF,
+        v[11] & 0xF,
+        (v[12] & 0xF) | (v[13] & 0xF) << 4,
+        v[14] & 0xF,
+    )
+
+
+def decode_timer(buf):
+    """Return a tuple `(address, timestamp, sector)` from the timer
+    message `buf`, with the one-based controller address as sent.
+
+    """
+    # "?", address, timestamp (eight nibbles), sector and checksum
+    v = buf
+    if v[11] & 0xF != sum(v[1:11]) & 0xF:
+        raise ChecksumError()
+    return (
+        v[1] & 0xF,
+        (v[2] & 0xF) << 24
+        | (v[3] & 0xF) << 28
+        | (v[4] & 0xF) << 16
+        | (v[5] & 0xF) << 20
+        | (v[6] & 0xF) << 8
+        | (v[7] & 0xF) << 12
+        | (v[8] & 0xF)
+        | (v[9] & 0xF) << 4,
+        v[10] & 0xF,
+    )
+
+
+def decode_version(buf):
+    """Return the version as a string from the version message `buf`."""
+    # "0", four version characters and checksum
+    if buf[5] & 0xF != sum(buf[1:5]) & 0xF:
+        raise ChecksumError()
+    return bytes(buf[1:5]).decode()
+
+
 def _pack_B(buf, args, count, base=ord("0")):
     for _ in range(count):
         arg = next(args)
