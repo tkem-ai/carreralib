@@ -1,62 +1,54 @@
-# carreralib
+# Copilot Instructions for carreralib
 
-Python interface to Carrera® DIGITAL 124/132 slotcar systems, connected via
-serial (cable) or Bluetooth LE (Carrera AppConnect®). Supports Python >= 3.10.
+Project conventions live in [`AGENTS.md`](../AGENTS.md); this file adds only the code
+review process.
 
-## Structure
+## Code Review
 
-- `src/carreralib/` — library package (`src` layout)
-  - `cu.py` — `ControlUnit`, the main public API for talking to a Control Unit
-  - `protocol.py` — low-level wire protocol: packing/unpacking, checksums
-  - `connection.py` — abstract connection interface used by `ControlUnit`
-  - `serial.py` — serial (pyserial) connection implementation
-  - `ble.py` — Bluetooth LE connection implementation
-  - `fw.py` — firmware-related helpers
-  - `__main__.py` — simple CLI / race management system (RMS) demo
-  - `*.pyi` — type stubs for the public documented interface only
-    (`__init__`, `cu`, `connection`, `protocol`); `serial.py`, `ble.py`,
-    `fw.py`, `__main__.py` are undocumented/internal and have no stubs
-  - `py.typed` — PEP 561 marker so type checkers pick up the stubs
-- `tests/` — `unittest`-style tests (e.g. `test_protocol.py`)
-- `docs/` — Sphinx documentation (reST, uses doctest)
-
-## Conventions
-
-- Public API is exported from `carreralib/__init__.py` (`ControlUnit`,
-  `connection`, `protocol`); keep `__all__` in sync when adding public symbols.
-- Docstrings use reST/Sphinx style (see `cu.py`), including tables for
-  namedtuple field documentation. Follow this style for new public classes.
-- Code style is enforced by `ruff` (both lint and format, see
-  `[tool.ruff.lint]` in [pyproject.toml](../pyproject.toml)). Run `ruff check`
-  and `ruff format` before considering changes complete.
-- Response types (e.g. `ControlUnit.Status`, `ControlUnit.Timer`) are
-  `collections.namedtuple` subclasses with `__slots__ = ()`.
-- When adding or changing a public symbol in `__init__.py`, `cu.py`,
-  `connection.py`, or `protocol.py`, update the matching `.pyi` stub in the
-  same directory to keep it in sync. `pyright` is configured in
-  `[tool.pyright]` in [pyproject.toml](../pyproject.toml).
-
-## Workflow
-
-This project uses `tox` for all checks; environments are defined in
-[tox.ini](../tox.ini):
-
-- `tox -e py` — run tests via `pytest` with coverage
-- `tox -e pyright` — type-check with pyright
-- `tox -e ruff` — lint with ruff
-- `tox -e ruff-format` — check formatting with ruff
-- `tox -e docs` — build Sphinx documentation
-- `tox -e doctest` — run doctests in `docs/`
-- `tox` (no args) — run the full default envlist
-
-Tests live in `tests/` and use the standard library `unittest` module
-(`unittest.TestCase`), not `pytest`-style bare functions — follow this
-pattern for new tests.
-
-## Notes
-
-- Hardware (serial cable, Bluetooth LE Control Unit) is not available in this
-  environment, so changes to `serial.py`/`ble.py` cannot be tested against
-  real devices; rely on `protocol.py` unit tests and code review instead.
-- This is not an official Carrera® product; avoid implying official
-  affiliation in docs or code comments.
+- Reviews **amend `.github/copilot-review.md` in place** (header: date, commit, CI
+  status, coverage); no new files, dated sections, change summaries or lists of what was
+  verified. A review changes nothing; fix only when asked.
+- Findings are tables ordered High, Medium, Low, Info with columns
+  `# | Priority | Location | Finding` (no Location outside code), renumbered after
+  changes and cross-referenced as "Code #3".
+  **Resolved issues are removed**, never marked resolved.
+- Run `git status` and `git log` first: the maintainer rebases and amends, so the base,
+  hashes and staged work change between looks. Name the reviewed tree by its base commit
+  (hash, subject, release tag if any) plus "this review commit", and cite no other
+  commit hash, since a rebase invalidates it. List only interpreters actually run, and
+  say whether Actions ran for the reviewed code. Read a failed job's log and report it
+  even when it cannot be reproduced.
+- Keep it brief: under 100 lines, at most ten rows per section, one or two sentences per
+  row, current snapshot only. Drop "no issues" sections and, when a section is over the
+  limit, its least important rows. When rewriting a row, keep what the maintainer asked
+  it to say. Record settled matters in this file under *Maintainer Decisions (do not
+  re-raise)*, adding that section with the first one.
+- `CHANGELOG.rst` is reviewed, too: imperative one-liners with ``double backticks`` and
+  no issue numbers, tagged "(breaking change)" where due. Every `Fix #123` commit and
+  user-visible change needs exactly one entry. Before a release, check that the heading
+  has the date and matches `__version__`.
+- Verify before reporting: probe with scripts, and try a suggested fix as a temporary
+  edit with the whole suite. Run probes on the last release as well, to tell regressions
+  from old behavior.
+- Probe `cu.py` with a fake `Connection` and the backends with a stubbed
+  `serial_for_url()` or `BleakThread`, never with a device. Feed them what the wire may
+  deliver: truncated, corrupted, unexpected and empty messages, timeouts, and both forms
+  of the `?:` status. Check exact bytes sent, not only results.
+- What real hardware does cannot be verified here: mark findings that depend on it "not
+  tested on hardware", and do not infer Control Unit behavior beyond what the code, its
+  comments and the docs say.
+- For `ble.py`, check the thread's whole life: connection timeout, disconnect while
+  sending or receiving, `close()` after a failed start, and calling `close()` twice.
+- Tests: find gaps by reading the tests against the code and coverage, and confirm each
+  by reverting or breaking the code in question for one run of the whole suite. A new
+  test must fail without its fix.
+- Stubs: compare signatures, defaults and exception classes with the code. pyright skips
+  files under `.cache/` and reports "0 errors", so check stubs with a file in the
+  repository root (`tox -e pyright -- <file>`) with one deliberate error as a control.
+- Docs: read docstrings, `README.rst` and `docs/index.rst` against the code and the
+  stubs; a stale example or a wrong field type is a finding.
+- When asked to look at issues and PRs, include those closed since the last review, and
+  verify each against the code: the mechanism, the reporter's example as far as possible
+  without hardware, and the implied fix.
+- Mark whatever could not be verified where it stands ("not run on 3.13") and say why.
+  Never state an unchecked claim as fact, not even that a file is missing.
