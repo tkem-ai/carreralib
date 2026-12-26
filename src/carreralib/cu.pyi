@@ -2,14 +2,16 @@ from typing import Any, NamedTuple
 
 from . import connection as connection
 
-class ControlUnit:
-    class Status(NamedTuple):
-        fuel: tuple[int, ...]
-        start: int
-        mode: int
-        pit: tuple[bool, ...]
-        display: int
+# the mode constants must not be declared in the NamedTuple, or they become fields
+class _Status(NamedTuple):
+    fuel: tuple[int, ...]
+    start: int
+    mode: int
+    pit: tuple[bool, ...]
+    display: int
 
+class ControlUnit:
+    class Status(_Status):
         FUEL_MODE: int
         REAL_MODE: int
         PIT_LANE_MODE: int
