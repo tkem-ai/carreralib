@@ -1,5 +1,6 @@
 import unittest
 
+from carreralib import protocol
 from carreralib.protocol import ChecksumError, chksum, pack, unpack
 
 
@@ -129,3 +130,106 @@ class ProtocolTest(unittest.TestCase):
         ):
             with self.subTest(fmt=fmt):
                 self.assertEqual(unpack(fmt, pack(fmt, *args)), args)
+
+
+class MessageTest(unittest.TestCase):
+    """The encode and decode functions must agree with pack() and unpack()."""
+
+    def test_encode_constants(self):
+        self.assertEqual(protocol.encode_poll(), b"?")
+        self.assertEqual(protocol.encode_version(), b"0")
+        self.assertEqual(protocol.encode_reset(), pack("cYYC", b"=", 1, 0))
+        self.assertEqual(protocol.encode_fwu_start(), pack("ccC", b"G", b"B"))
+        self.assertEqual(protocol.encode_fwu_end(), pack("cC", b"E"))
+
+    def test_encode_ignore(self):
+        self.assertEqual(protocol.encode_ignore(0xC0), b":0<<")
+        for mask in range(256):
+            self.assertEqual(protocol.encode_ignore(mask), pack("cBC", b":", mask))
+        for mask in (-1, 256):
+            with self.subTest(mask=mask), self.assertRaises(ValueError):
+                protocol.encode_ignore(mask)
+
+    def test_encode_press(self):
+        self.assertEqual(protocol.encode_press(2), b"T22")
+        for button_id in range(16):
+            self.assertEqual(
+                protocol.encode_press(button_id), pack("cYC", b"T", button_id)
+            )
+        for button_id in (-1, 16):
+            with self.subTest(button_id=button_id), self.assertRaises(ValueError):
+                protocol.encode_press(button_id)
+
+    def test_encode_setword(self):
+        self.assertEqual(protocol.encode_setword(6, 0, 9), b"J60910")
+        self.assertEqual(protocol.encode_setword(31, 7, 15, 15), b"J????<")
+        for word in range(32):
+            for address in range(8):
+                for value, repeat in ((0, 1), (5, 2), (15, 15)):
+                    self.assertEqual(
+                        protocol.encode_setword(word, address, value, repeat),
+                        pack("cBYYC", b"J", word | address << 5, value, repeat),
+                    )
+        for args in (
+            (-1, 0, 0, 1),
+            (32, 0, 0, 1),
+            (0, -1, 0, 1),
+            (0, 8, 0, 1),
+            (0, 0, -1, 1),
+            (0, 0, 16, 1),
+            (0, 0, 0, 0),
+            (0, 0, 0, 16),
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                protocol.encode_setword(*args)
+
+    def test_encode_fwu(self):
+        data = b":10000000ABCD"
+        self.assertEqual(protocol.encode_fwu_data(data), b"E:10000000ABCD5")
+        self.assertEqual(protocol.encode_fwu_data(data), pack("c13sC", b"E", data))
+        self.assertEqual(protocol.encode_fwu_data(b""), b"E0")
+        self.assertEqual(protocol.encode_fwu_block(b"AB"), b"F\x02AB")
+        self.assertEqual(protocol.encode_fwu_block(data), pack("cr13s", b"F", 13, data))
+
+    def test_decode_status(self):
+        for buf, fmt in (
+            (b"?:>>>>>>0006008<", "2x8YYYBYC"),
+            (b"?:0123456795506?", "2x8YYYBYC"),
+            # recent CU versions report two extra bytes
+            (b"?:>>>>>>000600800<", "2x8YYYBYxxC"),
+        ):
+            with self.subTest(buf=buf):
+                fuel, start, mode, pitmask, display = protocol.decode_status(buf)
+                self.assertEqual(
+                    (*fuel, start, mode, pitmask, display), unpack(fmt, buf)
+                )
+                self.assertEqual(
+                    protocol.decode_status(bytearray(buf)),
+                    (fuel, start, mode, pitmask, display),
+                )
+        self.assertEqual(
+            protocol.decode_status(b"?:0123456795506?"),
+            ((0, 1, 2, 3, 4, 5, 6, 7), 9, 5, 5, 6),
+        )
+        for buf in (b"?:>>>>>>0006008=", b"?:>>>>>>000600800="):
+            with self.subTest(buf=buf), self.assertRaises(ChecksumError):
+                protocol.decode_status(buf)
+
+    def test_decode_timer(self):
+        for buf, res in (
+            (b"?2003037?>1=", (2, 226287, 1)),
+            (b"?10000000124", (1, 16, 2)),
+            (b"?8????????33", (8, 0xFFFFFFFF, 3)),
+        ):
+            with self.subTest(buf=buf):
+                self.assertEqual(protocol.decode_timer(buf), res)
+                self.assertEqual(protocol.decode_timer(bytearray(buf)), res)
+                self.assertEqual(unpack("xYIYC", buf), res)
+        with self.assertRaises(ChecksumError):
+            protocol.decode_timer(b"?2003037?>1>")
+
+    def test_decode_version(self):
+        self.assertEqual(protocol.decode_version(b"053372"), "5337")
+        self.assertEqual(protocol.decode_version(bytearray(b"053372")), "5337")
+        with self.assertRaises(ChecksumError):
+            protocol.decode_version(b"053373")

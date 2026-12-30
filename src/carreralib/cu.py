@@ -5,6 +5,9 @@ from . import connection, protocol
 
 logger = logging.getLogger(__name__)
 
+# pit lane flags for all values of the 8-bit pit mask
+_PIT = tuple(tuple(mask & (1 << n) != 0 for n in range(8)) for mask in range(256))
+
 
 class ControlUnit:
     """Interface to a Carrera Digital 124/132 Control Unit."""
@@ -103,7 +106,7 @@ class ControlUnit:
 
     def ignore(self, mask):
         """Ignore the controllers represented by bitmask `mask`."""
-        self.request(protocol.pack("cBC", b":", mask))
+        self.request(protocol.encode_ignore(mask))
 
     def poll(self):
         """Poll the CU for pending messages.
@@ -113,25 +116,19 @@ class ControlUnit:
         depending on whether any timer events are pending.
 
         """
-        res = self.request(b"?")
+        res = self.request(protocol.encode_poll())
         if res.startswith(b"?:"):
-            # recent CU versions report two extra unknown bytes with '?:'
-            try:
-                parts = protocol.unpack("2x8YYYBYC", res)
-            except protocol.ChecksumError:
-                parts = protocol.unpack("2x8YYYBYxxC", res)
-            fuel, (start, mode, pitmask, display) = parts[:8], parts[8:]
-            pit = tuple(pitmask & (1 << n) != 0 for n in range(8))
-            return ControlUnit.Status(fuel, start, mode, pit, display)
+            fuel, start, mode, pitmask, display = protocol.decode_status(res)
+            return ControlUnit.Status(fuel, start, mode, _PIT[pitmask], display)
         elif res.startswith(b"?"):
-            address, timestamp, sector = protocol.unpack("xYIYC", res)
+            address, timestamp, sector = protocol.decode_timer(res)
             return ControlUnit.Timer(address - 1, timestamp, sector)
         else:
             return None  # TODO: raise?
 
     def press(self, button_id):
         """Simulate pressing the CU button with the given ID."""
-        return self.request(protocol.pack("cYC", b"T", button_id))
+        return self.request(protocol.encode_press(button_id))
 
     def request(self, buf, maxlength=None):
         """Send a message to the CU and wait for a response."""
@@ -151,7 +148,7 @@ class ControlUnit:
 
     def reset(self):
         """Reset the CU timer."""
-        self.request(protocol.pack("cYYC", b"=", 1, 0))
+        self.request(protocol.encode_reset())
 
     def setbrake(self, address, value):
         """Set the brake value for controller `address`."""
@@ -187,16 +184,7 @@ class ControlUnit:
         self.setword(0, address, value, repeat=2)
 
     def setword(self, word, address, value, repeat=1):
-        if word < 0 or word > 31:
-            raise ValueError("Command word out of range")
-        if address < 0 or address > 7:
-            raise ValueError("Address out of range")
-        if value < 0 or value > 15:
-            raise ValueError("Value out of range")
-        if repeat < 1 or repeat > 15:
-            raise ValueError("Repeat count out of range")
-        buf = protocol.pack("cBYYC", b"J", word | address << 5, value, repeat)
-        return self.request(buf)
+        return self.request(protocol.encode_setword(word, address, value, repeat))
 
     def start(self):
         """Initiate the CU start sequence."""
@@ -204,23 +192,22 @@ class ControlUnit:
 
     def version(self):
         """Retrieve the CU version as a string."""
-        res = self.request(b"0")
+        res = self.request(protocol.encode_version())
         if res:
-            return protocol.unpack("x4sC", res)[0].decode()
+            return protocol.decode_version(res)
         else:
             return None  # TODO: raise here?
 
     def fwu_start(self):
         """Initiate a CU firmware update."""
-        # G: start update, B: control unit
-        self.request(protocol.pack("ccC", b"G", b"B"))
+        self.request(protocol.encode_fwu_start())
 
     def fwu_write(self, data):
         """Write CU firmware update data."""
         if self.__connection.max_fwu_block_size is None:
-            self.request(protocol.pack(f"c{len(data)}sC", b"E", data))
+            self.request(protocol.encode_fwu_data(data))
         else:
             n = self.__connection.max_fwu_block_size
             for block in (data[i : i + n] for i in range(0, len(data), n)):
-                self.request(protocol.pack(f"cr{len(block)}s", b"F", len(block), block))
-            self.request(protocol.pack("cC", b"E"))
+                self.request(protocol.encode_fwu_block(block))
+            self.request(protocol.encode_fwu_end())
