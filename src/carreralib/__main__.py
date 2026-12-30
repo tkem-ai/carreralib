@@ -117,7 +117,7 @@ class RMS:
                 elif isinstance(data, ControlUnit.Timer):
                     self.handle_timer(data)
                 else:
-                    self.logger.warning("Unknown data from CU: " + data)
+                    self.logger.warning("Unknown data from CU: %r", data)
                 last = data
             except OSError as e:
                 if e.errno != errno.EINTR:
@@ -194,57 +194,62 @@ class RMS:
         window.refresh()
 
 
-parser = argparse.ArgumentParser(prog="python -m carreralib")
-parser.add_argument(
-    "device",
-    metavar="DEVICE",
-    nargs="?",
-    help="the Control Unit device, e.g. a serial port or MAC address",
-)
-parser.add_argument(
-    "-l", "--logfile", default="carreralib.log", help="where to write log messages"
-)
-parser.add_argument(
-    "-t",
-    "--timeout",
-    default=1.0,
-    type=float,
-    help="maximum time in seconds to wait for Control Unit",
-)
-parser.add_argument(
-    "-v", "--verbose", action="store_true", help="write more log messages"
-)
-args = parser.parse_args()
+def main():
+    parser = argparse.ArgumentParser(prog="python -m carreralib")
+    parser.add_argument(
+        "device",
+        metavar="DEVICE",
+        nargs="?",
+        help="the Control Unit device, e.g. a serial port or MAC address",
+    )
+    parser.add_argument(
+        "-l", "--logfile", default="carreralib.log", help="where to write log messages"
+    )
+    parser.add_argument(
+        "-t",
+        "--timeout",
+        default=1.0,
+        type=float,
+        help="maximum time in seconds to wait for Control Unit",
+    )
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="write more log messages"
+    )
+    args = parser.parse_args()
 
-logging.basicConfig(
-    level=logging.DEBUG if args.verbose else logging.WARNING,
-    filename=args.logfile,
-    format="%(asctime)s: %(message)s",
-)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.WARNING,
+        filename=args.logfile,
+        format="%(asctime)s: %(message)s",
+    )
 
-if args.device is None:
-    from . import connection
+    if args.device is None:
+        from . import connection
 
-    parser.print_help()
-    print("\ndevices:")
-    nfound = 0
-    for device, info in connection.scan():
-        print("  %s\t%s" % (device, info))
-        nfound += 1
-    if not nfound:
-        print("  none found")
-    sys.exit()
+        parser.print_help()
+        print("\ndevices:")
+        nfound = 0
+        for device, info in connection.scan():
+            print("  %s\t%s" % (device, info))
+            nfound += 1
+        if not nfound:
+            print("  none found")
+        sys.exit()
 
-with contextlib.closing(ControlUnit(args.device, timeout=args.timeout)) as cu:
-    print("CU version %s" % cu.version())
+    with contextlib.closing(ControlUnit(args.device, timeout=args.timeout)) as cu:
+        print("CU version %s" % cu.version())
 
-    def run(win):
-        curses.curs_set(0)
-        curses.init_pair(1, curses.COLOR_RED, curses.COLOR_BLACK)
-        rms = RMS(cu, win)
-        rms.run()
+        def run(win):
+            curses.curs_set(0)
+            curses.init_pair(1, curses.COLOR_RED, curses.COLOR_BLACK)
+            rms = RMS(cu, win)
+            rms.run()
 
-    try:
-        curses.wrapper(run)
-    except KeyboardInterrupt:
-        pass
+        try:
+            curses.wrapper(run)
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
